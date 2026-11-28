@@ -114,7 +114,7 @@ void FsBlockRepository::loadBlocks(const std::filesystem::path& path, std::optio
 									std::format("id {} is out of sequence, expected {}", entry.id, expectedId));
 		}
 
-		if (m_blocks.find(entry.name) == m_blocks.end()) {
+		if (!m_blocks.contains(entry.name)) {
 			logging::app().warn("block '{}' is in the palette but not installed; keeping a placeholder", entry.name);
 			m_blocks.emplace(entry.name, makePlaceholder(entry.name));
 		}
