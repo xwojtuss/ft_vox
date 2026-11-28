@@ -15,6 +15,7 @@
 #include "ecs/system/types/MovementSystem.hpp"
 #include "ecs/system/types/PlayerInputSystem.hpp"
 #include "ecs/system/types/WindowControlSystem.hpp"
+#include "game/block/BlockPalette.hpp"
 #include "platform/window/glfw/GLFWWindow.hpp"
 #include "profiling/Profiler.hpp"
 #include "render/gui/vulkan/ImGuiGui.hpp"
@@ -34,6 +35,13 @@ Application::Application() {
 	m_textureRepository = std::make_unique<assets::FsTextureRepository>();
 
 	this->m_textureRepository->loadPacks(".");
+
+	std::optional<BlockPalette> blockPalette;
+	if (BlockPalette::jsonExists("worlds/default/blocks.json")) {
+		blockPalette = BlockPalette::deserialize("worlds/default/blocks.json");
+	} else {
+		blockPalette = std::nullopt;
+	}
 
 	FsBlockRepository blockRepository(*m_textureRepository, m_modelLoader->toMeshData("models/cube.obj"));
 	blockRepository.loadBlocks(".");

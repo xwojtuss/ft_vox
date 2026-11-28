@@ -34,6 +34,14 @@ const BlockData& BlockDatas::getBlockData(const BlockId id) const {
 	return m_blockDatas[id];
 }
 
+const std::vector<BlockData>& BlockDatas::getBlockDatas() const {
+	return m_blockDatas;
+}
+
 std::size_t BlockDatas::size() const noexcept {
 	return m_blockDatas.size();
+}
+
+[[nodiscard]] std::string BlockData::qualifiedName() const {
+	return packName.empty() ? blockName : packName + ":" + blockName;
 }

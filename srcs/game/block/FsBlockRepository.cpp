@@ -7,6 +7,7 @@
 #include <fstream>
 #include <ranges>
 #include <utility>
+#include <optional>
 
 #include "error/Exception.hpp"
 #include "platform/filesystem/filesystemUtils.hpp"
@@ -42,7 +43,7 @@ FsBlockRepository::FsBlockRepository(assets::ITextureRepository& textureReposito
 	IBlockRepository(textureRepository), m_defaultMeshData(std::move(defaultMeshData)) {
 }
 
-void FsBlockRepository::loadBlocks(const std::filesystem::path& path) {
+void FsBlockRepository::loadBlocks(const std::filesystem::path& path, std::optional<BlockPalette> palette) {
 	namespace fs = std::filesystem;
 
 	const fs::path blockDir = fs::path(resolvePath(path)) / BLOCK_DIR_NAME;

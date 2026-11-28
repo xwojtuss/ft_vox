@@ -1,5 +1,7 @@
 #pragma once
 
+#include "BlockPalette.hpp"
+
 #include <array>
 #include <istream>
 #include <string>
@@ -26,7 +28,7 @@ private:
 public:
 	explicit FsBlockRepository(assets::ITextureRepository& textureRepository, assets::MeshData defaultMeshData = {});
 
-	void loadBlocks(const std::filesystem::path& path) override;
+	void loadBlocks(const std::filesystem::path& path, std::optional<BlockPalette> palette = std::nullopt) override;
 
 	[[nodiscard]] const game::block::BlockData&   get(std::string_view name) const override;
 	[[nodiscard]] const assets::TextureData&      getBlockTexture(std::string_view name) const override;

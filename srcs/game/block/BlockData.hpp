@@ -1,6 +1,5 @@
 #pragma once
 
-#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -15,6 +14,9 @@ namespace game::block {
 		std::string      textureId;
 		bool             isUnique = false;
 		std::string      packName;
+		bool             isPlaceholder = false;
+
+		[[nodiscard]] std::string qualifiedName() const;
 	};
 
 	class BlockDatas {
@@ -29,8 +31,9 @@ namespace game::block {
 
 		BlockId add(BlockData blockData);
 
-		[[nodiscard]] BlockData&       getBlockData(BlockId id);
-		[[nodiscard]] const BlockData& getBlockData(BlockId id) const;
+		[[nodiscard]] BlockData&                    getBlockData(BlockId id);
+		[[nodiscard]] const BlockData&              getBlockData(BlockId id) const;
+		[[nodiscard]] const std::vector<BlockData>& getBlockDatas() const;
 
 		[[nodiscard]] std::size_t size() const noexcept;
 	};
