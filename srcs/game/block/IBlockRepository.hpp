@@ -1,9 +1,11 @@
 #pragma once
 
 #include "BlockData.hpp"
+#include "BlockPalette.hpp"
 #include "assets/ITextureRepository.hpp"
 
 #include <filesystem>
+#include <optional>
 #include <string_view>
 
 class IBlockRepository {

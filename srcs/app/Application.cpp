@@ -21,6 +21,9 @@
 #include "render/gui/vulkan/ImGuiGui.hpp"
 #include "render/vulkan/VulkanRenderer.hpp"
 
+#include <filesystem>
+#include <optional>
+
 using namespace app;
 using namespace ecs;
 
@@ -36,19 +39,22 @@ Application::Application() {
 
 	this->m_textureRepository->loadPacks(".");
 
+	const std::filesystem::path palettePath =
+		"worlds/default/blocks.json"; // todo: to be loaded based on the world selected
 	std::optional<BlockPalette> blockPalette;
-	if (BlockPalette::jsonExists("worlds/default/blocks.json")) {
-		blockPalette = BlockPalette::deserialize("worlds/default/blocks.json");
-	} else {
-		blockPalette = std::nullopt;
+	if (BlockPalette::jsonExists(palettePath)) {
+		blockPalette = BlockPalette::deserialize(palettePath);
 	}
 
 	FsBlockRepository blockRepository(*m_textureRepository, m_modelLoader->toMeshData("models/cube.obj"));
-	blockRepository.loadBlocks(".");
+	blockRepository.loadBlocks(".", blockPalette);
 
 	game::block::BlockDatas blockDatas;
 	for (const std::string& name: blockRepository.names())
 		blockDatas.add(blockRepository.get(name));
+
+	// todo: to be made a part of a broader-scoped world save feature
+	BlockPalette::fromBlockDatas(blockDatas).save(palettePath);
 
 	m_registry = std::make_unique<Registry>(std::move(blockDatas));
 

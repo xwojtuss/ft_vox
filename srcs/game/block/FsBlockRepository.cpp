@@ -5,15 +5,30 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <optional>
 #include <ranges>
 #include <utility>
-#include <optional>
 
 #include "error/Exception.hpp"
+#include "log/Log.hpp"
 #include "platform/filesystem/filesystemUtils.hpp"
 #include "platform/filesystem/resolvePath.hpp"
 
 namespace {
+	game::block::BlockData makePlaceholder(const std::string& qualifiedName) {
+		game::block::BlockData block;
+		block.isPlaceholder = true;
+
+		if (const auto separator = qualifiedName.find(':'); separator == std::string::npos) {
+			block.blockName = qualifiedName;
+		} else {
+			block.packName  = qualifiedName.substr(0, separator);
+			block.blockName = qualifiedName.substr(separator + 1);
+		}
+		block.prettyName = block.blockName;
+		return block;
+	}
+
 	std::string packNameFromPath(const std::filesystem::path& blockDir, const std::filesystem::path& file) {
 		const std::filesystem::path relative = file.lexically_relative(blockDir);
 		const auto                  first    = relative.begin();
@@ -80,6 +95,41 @@ void FsBlockRepository::loadBlocks(const std::filesystem::path& path, std::optio
 
 		m_names.push_back(blockInPack);
 	}
+
+	if (!palette) {
+		std::ranges::sort(m_names);
+		return;
+	}
+
+	std::vector<BlockPaletteEntry> entries = palette->entries();
+	std::ranges::sort(entries, {}, &BlockPaletteEntry::id);
+
+	std::vector<std::string> ordered;
+	ordered.reserve(entries.size() + m_names.size());
+
+	game::BlockId expectedId = 1;
+	for (const BlockPaletteEntry& entry: entries) {
+		if (entry.id != expectedId) {
+			throw error::AssetError("block palette",
+									std::format("id {} is out of sequence, expected {}", entry.id, expectedId));
+		}
+
+		if (m_blocks.find(entry.name) == m_blocks.end()) {
+			logging::app().warn("block '{}' is in the palette but not installed; keeping a placeholder", entry.name);
+			m_blocks.emplace(entry.name, makePlaceholder(entry.name));
+		}
+		ordered.push_back(entry.name);
+		++expectedId;
+	}
+
+	std::vector<std::string> remaining;
+	for (const std::string& name: m_names) {
+		if (std::ranges::find(ordered, name) == ordered.end())
+			remaining.push_back(name);
+	}
+	std::ranges::sort(remaining);
+	ordered.insert(ordered.end(), remaining.begin(), remaining.end());
+	m_names = std::move(ordered);
 }
 
 const game::block::BlockData& FsBlockRepository::get(const std::string_view name) const {
