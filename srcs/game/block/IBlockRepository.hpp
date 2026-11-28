@@ -15,7 +15,7 @@ public:
 	}
 	virtual ~IBlockRepository() = default;
 
-	virtual void                                        loadBlocks(const std::filesystem::path& path) = 0;
-	[[nodiscard]] virtual const game::block::BlockData& get(std::string_view name) const              = 0;
-	[[nodiscard]] virtual const assets::TextureData&    getBlockTexture(std::string_view name) const  = 0;
+	virtual void loadBlocks(const std::filesystem::path& path, std::optional<BlockPalette> palette = std::nullopt) = 0;
+	[[nodiscard]] virtual const game::block::BlockData& get(std::string_view name) const                           = 0;
+	[[nodiscard]] virtual const assets::TextureData&    getBlockTexture(std::string_view name) const               = 0;
 };
