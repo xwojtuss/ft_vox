@@ -30,11 +30,16 @@ ChunkRenderer::ChunkRenderer(game::block::BlockDatas& blockDatas, assets::ITextu
 							 profiling::ClientStats& stats, const ChunkRenderSettings settings) :
 	m_chunkMesher(blockDatas), m_registry(registry), m_renderer(renderer), m_textureRepository(textureRepository),
 	m_pool(pool), m_stats(stats), m_settings(settings) {
-	if (blockDatas.size() > 1) {
-		assets::TextureData textureData = m_textureRepository.get(blockDatas.getBlockData(1).textureId);
-		textureData.pixelPerfect        = true;
+	for (const game::block::BlockData& block: blockDatas.getBlockDatas()) {
 
-		m_chunkTexture = renderer.createTexture(textureData);
+		if (block.textureId.empty()) {
+			continue;
+		}
+
+		assets::TextureData textureData = m_textureRepository.get(block.textureId);
+		textureData.pixelPerfect        = true;
+		m_chunkTexture                  = renderer.createTexture(textureData);
+		break;
 	}
 }
 

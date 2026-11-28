@@ -42,6 +42,6 @@ std::size_t BlockDatas::size() const noexcept {
 	return m_blockDatas.size();
 }
 
-[[nodiscard]] std::string BlockData::qualifiedName() const {
+std::string BlockData::qualifiedName() const {
 	return packName.empty() ? blockName : packName + ":" + blockName;
 }

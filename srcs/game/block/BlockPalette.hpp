@@ -1,9 +1,10 @@
 #pragma once
 
-#include <vector>
 #include <filesystem>
+#include <optional>
+#include <string>
+#include <vector>
 
-#include "Block.hpp"
 #include "BlockData.hpp"
 #include "nlohmann/json.hpp"
 
@@ -16,20 +17,23 @@ class BlockPalette {
 private:
 	std::vector<BlockPaletteEntry> m_entries;
 
-	static constexpr std::string JSON_ID_KEY   = "id";
-	static constexpr std::string JSON_NAME_KEY = "name";
+	static constexpr auto JSON_ID_KEY   = "id";
+	static constexpr auto JSON_NAME_KEY = "name";
 
 public:
 	BlockPalette() = default;
 	explicit BlockPalette(std::vector<BlockPaletteEntry> entries);
 
-	static bool jsonExists(std::filesystem::path p);
+	[[nodiscard]] const std::vector<BlockPaletteEntry>& entries() const;
 
-	static BlockPalette fromBlockDatas(const game::block::BlockDatas& blockDatas);
+	[[nodiscard]] static bool jsonExists(const std::filesystem::path& path);
 
-	[[nodiscard]] nlohmann::json serialize() const;
-	static BlockPalette          deserialize(std::filesystem::path p);
+	[[nodiscard]] static BlockPalette fromBlockDatas(const game::block::BlockDatas& blockDatas);
+
+	[[nodiscard]] nlohmann::json      serialize() const;
+	[[nodiscard]] static BlockPalette deserialize(const std::filesystem::path& path);
+	void                              save(const std::filesystem::path& path) const;
 
 	[[nodiscard]] std::optional<BlockPaletteEntry> getEntryById(game::BlockId id) const;
-	[[nodiscard]] std::optional<BlockPaletteEntry> getEntryByName(const std::string& id) const;
+	[[nodiscard]] std::optional<BlockPaletteEntry> getEntryByName(const std::string& name) const;
 };
