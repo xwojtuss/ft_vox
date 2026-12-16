@@ -69,3 +69,6 @@ docs/doxygen/latex
 
 # IDE files
 .idea
+
+# World Saves
+worlds/
