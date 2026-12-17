@@ -7,7 +7,9 @@
 #include <utility>
 
 #include "ecs/component/Components.hpp"
-#include "game/planet/ChunkPriority.hpp"
+#include "error/Assert.hpp"
+#include "game/planet/ChunkOrder.hpp"
+#include "log/Log.hpp"
 #include "profiling/Profiler.hpp"
 #include "render/IRenderer.hpp"
 
@@ -30,6 +32,8 @@ ChunkRenderer::ChunkRenderer(game::block::BlockDatas& blockDatas, assets::ITextu
 							 profiling::ClientStats& stats, const ChunkRenderSettings settings) :
 	m_chunkMesher(blockDatas), m_registry(registry), m_renderer(renderer), m_textureRepository(textureRepository),
 	m_pool(pool), m_stats(stats), m_settings(settings) {
+	ASSERT(settings.queuedJobsPerWorker > 0, "a job queue of zero never starts any meshing");
+
 	for (const game::block::BlockData& block: blockDatas.getBlockDatas()) {
 
 		if (block.textureId.empty()) {
@@ -51,6 +55,7 @@ ChunkRenderer::~ChunkRenderer() {
 
 void ChunkRenderer::onChunkRequested(const ChunkRequestedEvent& event) {
 	m_expected.insert(event.position);
+	recheckDirtyAround(event.position);
 }
 
 void ChunkRenderer::onChunkLoaded(const ChunkLoadedEvent& event) {
@@ -62,11 +67,14 @@ void ChunkRenderer::onChunkLoaded(const ChunkLoadedEvent& event) {
 void ChunkRenderer::onChunkUnloaded(const ChunkUnloadedEvent& event) {
 	m_expected.erase(event.position);
 	concurrency::cancelAndErase(m_meshJobs, event.position);
-	m_dirty.erase(event.position);
+	m_dirtyWaiting.erase(event.position);
+	m_dirtyReady.erase(event.position);
 	removeChunkEntity(event.position);
 
 	if (m_chunks.erase(event.position) > 0)
 		markDirtyWithNeighbours(event.position);
+	else
+		recheckDirtyAround(event.position);
 }
 
 void ChunkRenderer::onChunkChanged(const ChunkChangedEvent& event) {
@@ -81,25 +89,45 @@ void ChunkRenderer::onChunkChanged(const ChunkChangedEvent& event) {
 
 void ChunkRenderer::update() {
 	FT_PROFILE_FUNCTION();
-	startReadyMeshJobs();
 	integrateMeshes();
+	startReadyMeshJobs();
 
-	m_stats.pendingMeshing = m_dirty.size() + m_meshJobs.size();
+	m_stats.pendingMeshing = m_dirtyWaiting.size() + m_dirtyReady.size() + m_meshJobs.size();
 }
 
 bool ChunkRenderer::isIdle() const {
-	return m_expected.empty() && m_dirty.empty() && m_meshJobs.empty() && m_readyMeshes.empty();
+	return m_expected.empty() && m_dirtyWaiting.empty() && m_dirtyReady.empty() && m_meshJobs.empty() &&
+		   m_readyMeshes.empty();
 }
 
 void ChunkRenderer::markDirty(const glm::ivec3 chunkPosition) {
-	if (m_chunks.contains(chunkPosition))
-		m_dirty.insert(chunkPosition);
+	if (!m_chunks.contains(chunkPosition))
+		return;
+
+	if (isReadyToMesh(chunkPosition)) {
+		m_dirtyWaiting.erase(chunkPosition);
+		m_dirtyReady.insert(chunkPosition);
+	} else {
+		m_dirtyReady.erase(chunkPosition);
+		m_dirtyWaiting.insert(chunkPosition);
+	}
 }
 
 void ChunkRenderer::markDirtyWithNeighbours(const glm::ivec3 chunkPosition) {
 	markDirty(chunkPosition);
 	for (const glm::ivec3& offset: chunkFaceOffsets)
 		markDirty(chunkPosition + offset);
+}
+
+void ChunkRenderer::recheckDirty(const glm::ivec3 chunkPosition) {
+	if (m_dirtyWaiting.contains(chunkPosition) || m_dirtyReady.contains(chunkPosition))
+		markDirty(chunkPosition);
+}
+
+void ChunkRenderer::recheckDirtyAround(const glm::ivec3 chunkPosition) {
+	recheckDirty(chunkPosition);
+	for (const glm::ivec3& offset: chunkFaceOffsets)
+		recheckDirty(chunkPosition + offset);
 }
 
 bool ChunkRenderer::isReadyToMesh(const glm::ivec3 chunkPosition) const {
@@ -111,15 +139,17 @@ bool ChunkRenderer::isReadyToMesh(const glm::ivec3 chunkPosition) const {
 	});
 }
 
-void ChunkRenderer::startReadyMeshJobs() {
-	for (auto dirty = m_dirty.begin(); dirty != m_dirty.end();) {
-		if (!isReadyToMesh(*dirty)) {
-			++dirty;
-			continue;
-		}
+void ChunkRenderer::setViewer(const Viewer& viewer) {
+	m_viewer = viewer;
+}
 
-		const glm::ivec3 position = *dirty;
-		dirty                     = m_dirty.erase(dirty);
+void ChunkRenderer::startReadyMeshJobs() {
+	const std::size_t count = jobsToStart(jobQueueLimit(m_pool, m_settings.queuedJobsPerWorker), m_unappliedMeshJobs);
+	if (m_dirtyReady.empty() || count == 0)
+		return;
+
+	for (const glm::ivec3& position: mostUrgentChunks(m_dirtyReady, count, m_viewer)) {
+		m_dirtyReady.erase(position);
 		startMeshing(position);
 	}
 }
@@ -138,7 +168,9 @@ void ChunkRenderer::submitMeshJob(const glm::ivec3 chunkPosition) {
 	const concurrency::CancelToken token;
 	m_meshJobs[chunkPosition] = token;
 
-	m_pool.submit(chunkPriority(ChunkJob::Mesh, chunkPosition, m_priorityCenter), makeMeshJob(chunkPosition, token));
+	++m_unappliedMeshJobs;
+	m_pool.submit(chunkJobPriority(ChunkJob::Mesh, chunkOrderCost(chunkPosition, m_viewer)),
+				  makeMeshJob(chunkPosition, token));
 }
 
 ChunkRenderer::NeighbourSnapshots ChunkRenderer::snapshotNeighbours(const glm::ivec3 chunkPosition) const {
@@ -155,11 +187,14 @@ concurrency::Task ChunkRenderer::makeMeshJob(const glm::ivec3                chu
 											 const concurrency::CancelToken& token) const {
 	return [mesher = &m_chunkMesher, chunkPosition, token, chunk = m_chunks.at(chunkPosition),
 			neighbours = snapshotNeighbours(chunkPosition), results = m_meshed] {
-		if (token.isCancelled())
-			return;
-
-		results->push(
-			{.position = chunkPosition, .token = token, .mesh = mesher->toMeshData(chunk, viewsOf(neighbours))});
+		results->pushOrFallback(
+			[&] {
+				MeshedChunk meshed{.position = chunkPosition, .token = token, .mesh = std::nullopt};
+				if (!token.isCancelled())
+					meshed.mesh = mesher->toMeshData(chunk, viewsOf(neighbours));
+				return meshed;
+			},
+			{.position = chunkPosition, .token = token, .mesh = std::nullopt});
 	};
 }
 
@@ -171,30 +206,47 @@ void ChunkRenderer::integrateMeshes() {
 	while (!m_readyMeshes.empty() && uploads < m_settings.meshUploadsPerFrame) {
 		const MeshedChunk meshed = std::move(m_readyMeshes.front());
 		m_readyMeshes.pop_front();
+		--m_unappliedMeshJobs;
 
 		if (meshed.token.isCancelled())
 			continue;
 
-		applyMesh(meshed);
-		++uploads;
+		finishMeshJob(meshed);
+		if (meshed.mesh.has_value())
+			++uploads;
 	}
 }
 
-void ChunkRenderer::applyMesh(const MeshedChunk& meshed) {
+void ChunkRenderer::finishMeshJob(const MeshedChunk& meshed) {
 	m_meshJobs.erase(meshed.position);
-	removeChunkEntity(meshed.position);
 
-	if (meshed.mesh.vertices.empty() || meshed.mesh.indices.empty())
+	if (meshed.mesh.has_value())
+		applyMesh(meshed.position, *meshed.mesh);
+	else
+		logFailedMesh(meshed.position);
+}
+
+void ChunkRenderer::logFailedMesh(const glm::ivec3 chunkPosition) const {
+	logging::get(error::Domain::Render)
+		.error("Chunk ({}, {}, {}) could not be meshed; {} until it changes", chunkPosition.x, chunkPosition.y,
+			   chunkPosition.z,
+			   m_chunkEntities.contains(chunkPosition) ? "it keeps its previous mesh" : "it is not drawn");
+}
+
+void ChunkRenderer::applyMesh(const glm::ivec3 chunkPosition, const assets::ChunkMeshData& mesh) {
+	removeChunkEntity(chunkPosition);
+
+	if (mesh.vertices.empty() || mesh.indices.empty())
 		return;
 
 	ecs::EntityHandle chunkEntity = m_registry.createEntity();
 
 	chunkEntity.add(
-		ecs::component::Mesh{.mesh = m_renderer.createMesh(meshed.mesh), .pipelineType = assets::PipelineType::Chunk});
+		ecs::component::Mesh{.mesh = m_renderer.createMesh(mesh), .pipelineType = assets::PipelineType::Chunk});
 	chunkEntity.add(ecs::component::Texture{.texture = m_chunkTexture});
 	chunkEntity.add(ecs::component::Transform{
-		.position = glm::vec3(meshed.position * glm::ivec3(chunkXSize, chunkYSize, chunkZSize))});
-	m_chunkEntities[meshed.position] = chunkEntity.id();
+		.position = glm::vec3(chunkPosition * glm::ivec3(chunkXSize, chunkYSize, chunkZSize))});
+	m_chunkEntities[chunkPosition] = chunkEntity.id();
 }
 
 void ChunkRenderer::removeChunkEntity(const glm::ivec3 chunkPosition) {

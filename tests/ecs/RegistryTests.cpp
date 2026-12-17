@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include "ecs/component/Components.hpp"
 #include "error/Exception.hpp"
 #include "support/Blocks.hpp"
 #include "support/TestEcs.hpp"
@@ -109,6 +110,19 @@ SCENARIO("A component describes itself for the debug panel", "[ecs][registry]") 
 			REQUIRE(descriptions.size() == 1);
 			REQUIRE(descriptions.front().name == "Health");
 			REQUIRE(descriptions.front().details == "Points: 40");
+		}
+	}
+
+	GIVEN("an entity with a component that holds no data") {
+		test::TestRegistry testRegistry;
+		ecs::EntityHandle  entity = testRegistry.createEntity();
+		entity.add(ecs::component::ChunkLoader{});
+
+		THEN("it is still described") {
+			const std::vector<ecs::ComponentDescription> descriptions = testRegistry.registry.describe(entity.id());
+
+			REQUIRE(descriptions.size() == 1);
+			REQUIRE(descriptions.front().name == "Chunk loader");
 		}
 	}
 

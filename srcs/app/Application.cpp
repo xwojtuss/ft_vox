@@ -82,6 +82,7 @@ void Application::init() {
 	player.add(component::Transform{.position = glm::vec3(0.0f, 100.0f, 0.0f)});
 	player.add(component::Velocity{.maxSpeed = 10.0f, .acceleration = 4.5f, .deceleration = 10.0f});
 	player.add(component::Camera{.fov = 90.0f});
+	player.add(component::ChunkLoader{});
 	player.add(component::Input{.mouseSensitivity = 0.002f});
 
 	m_renderer->setStats(m_clientStats);

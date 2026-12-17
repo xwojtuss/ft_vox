@@ -6,6 +6,7 @@
 
 #include "concurrency/CancelToken.hpp"
 #include "concurrency/ResultQueue.hpp"
+#include "error/Exception.hpp"
 
 namespace {
 	concurrency::CancelToken copyOf(const concurrency::CancelToken& token) {
@@ -89,6 +90,29 @@ SCENARIO("A cancel token is shared between its copies", "[concurrency][cancel-to
 
 			THEN("the other is not") {
 				REQUIRE_FALSE(second.isCancelled());
+			}
+		}
+	}
+}
+
+SCENARIO("A result is delivered even when producing it fails", "[concurrency][result-queue]") {
+	GIVEN("an empty queue") {
+		concurrency::ResultQueue<int> queue;
+
+		WHEN("a result is produced without trouble") {
+			queue.pushOrFallback([] { return 7; }, -1);
+
+			THEN("that result is delivered") {
+				REQUIRE(queue.drain() == std::vector<int>{7});
+			}
+		}
+
+		WHEN("producing the result throws") {
+			const auto failing = [] -> int { throw error::AssetError("chunk", "generation failed"); };
+
+			THEN("the error still reaches the caller, and the fallback is delivered instead") {
+				REQUIRE_THROWS_AS(queue.pushOrFallback(failing, -1), error::AssetError);
+				REQUIRE(queue.drain() == std::vector<int>{-1});
 			}
 		}
 	}

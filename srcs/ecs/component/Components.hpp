@@ -40,6 +40,8 @@ namespace ecs::component {
 		float     farPlane  = 1000.0f;
 	};
 
+	struct ChunkLoader {};
+
 	struct Mesh {
 		assets::MeshHandle   mesh{};
 		assets::PipelineType pipelineType = assets::PipelineType::Textured;
@@ -69,6 +71,12 @@ struct std::formatter<ecs::component::Velocity> : std::formatter<std::string_vie
 template<>
 struct std::formatter<ecs::component::Camera> : std::formatter<std::string_view> {
 	static std::format_context::iterator format(const ecs::component::Camera& camera, std::format_context& context);
+};
+
+template<>
+struct std::formatter<ecs::component::ChunkLoader> : std::formatter<std::string_view> {
+	static std::format_context::iterator format(const ecs::component::ChunkLoader& chunkLoader,
+												std::format_context&               context);
 };
 
 template<>

@@ -64,6 +64,11 @@ std::format_context::iterator std::formatter<Camera>::format(const Camera& camer
 	return std::format_to(context.out(), "\tFOV: {:.2f}\n", camera.fov);
 }
 
+std::format_context::iterator std::formatter<ChunkLoader>::format([[maybe_unused]] const ChunkLoader& chunkLoader,
+																  std::format_context&                context) {
+	return std::format_to(context.out(), "\tKeeps the chunks around it loaded\n");
+}
+
 std::format_context::iterator std::formatter<Mesh>::format(const Mesh& mesh, std::format_context& context) {
 	return std::format_to(context.out(), "\tMesh Handle: {}\n\tPipeline Type: {}\n", mesh.mesh.id,
 						  magic_enum::enum_name(mesh.pipelineType));

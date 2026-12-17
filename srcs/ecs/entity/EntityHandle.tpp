@@ -1,6 +1,7 @@
 #pragma once
 
 #include <format>
+#include <type_traits>
 #include <utility>
 #include <entt/core/type_info.hpp>
 
@@ -12,7 +13,10 @@ namespace ecs {
 		if (!isAlive())
 			throw error::EcsError(std::format("cannot add {} to entity {}, it does not exist",
 											  entt::type_name<ComponentType>::value(), std::to_underlying(m_entity)));
-		return m_storage->emplace_or_replace<ComponentType>(m_entity, std::move(component));
+		if constexpr (std::is_empty_v<ComponentType>)
+			return m_storage->emplace_or_replace<ComponentType>(m_entity);
+		else
+			return m_storage->emplace_or_replace<ComponentType>(m_entity, std::move(component));
 	}
 
 	template<typename ComponentType>

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <type_traits>
 #include <utility>
 
 namespace ecs {
@@ -8,8 +9,12 @@ namespace ecs {
 		m_describers.push_back(
 			{.name     = std::string(name),
 			 .describe = [](const Storage& storage, const Entity entity) -> std::optional<std::string> {
-				 if (const ComponentType* component = storage.try_get<ComponentType>(entity))
+				 if constexpr (std::is_empty_v<ComponentType>) {
+					 if (storage.all_of<ComponentType>(entity))
+						 return std::format("{}", ComponentType{});
+				 } else if (const ComponentType* component = storage.try_get<ComponentType>(entity)) {
 					 return std::format("{}", *component);
+				 }
 				 return std::nullopt;
 			 }});
 	}
