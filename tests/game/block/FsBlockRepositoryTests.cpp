@@ -224,3 +224,22 @@ SCENARIO("The block repository has no fixed number of blocks", "[block][reposito
 		}
 	}
 }
+
+SCENARIO("A block loads even when its texture does not exist", "[block][repository]") {
+	GIVEN("a pack with a block whose texture is missing") {
+		const test::TemporaryDirectory pack("missing-texture");
+		test::FakeTextureRepository    textures;
+		FsBlockRepository              repository(textures);
+
+		textures.isMissing = true;
+		pack.write("blocks/base/gravel.json", blockJson("gravel"));
+
+		WHEN("the blocks are loaded") {
+			REQUIRE_NOTHROW(repository.loadBlocks(pack.path()));
+
+			THEN("the block keeps the name of its texture") {
+				REQUIRE(repository.get("base:gravel").textureId == "base:gravel");
+			}
+		}
+	}
+}

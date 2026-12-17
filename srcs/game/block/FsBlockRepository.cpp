@@ -15,9 +15,11 @@
 #include "platform/filesystem/resolvePath.hpp"
 
 namespace {
-	game::block::BlockData makePlaceholder(const std::string& qualifiedName) {
+	game::block::BlockData makePlaceholder(const std::string& qualifiedName, const assets::MeshData& meshData) {
 		game::block::BlockData block;
 		block.isPlaceholder = true;
+		block.meshData      = meshData;
+		block.textureId     = qualifiedName;
 
 		if (const auto separator = qualifiedName.find(':'); separator == std::string::npos) {
 			block.blockName = qualifiedName;
@@ -85,8 +87,6 @@ void FsBlockRepository::loadBlocks(const std::filesystem::path& path, std::optio
 		blockData.packName  = packName;
 		blockData.textureId = textureIdFor(packName, blockData.blockName);
 
-		static_cast<void>(m_textureRepository.get(blockData.textureId));
-
 		const std::string blockInPack =
 			packName.empty() ? blockData.blockName : std::format("{}:{}", packName, blockData.blockName);
 
@@ -116,7 +116,7 @@ void FsBlockRepository::loadBlocks(const std::filesystem::path& path, std::optio
 
 		if (!m_blocks.contains(entry.name)) {
 			logging::app().warn("block '{}' is in the palette but not installed; keeping a placeholder", entry.name);
-			m_blocks.emplace(entry.name, makePlaceholder(entry.name));
+			m_blocks.emplace(entry.name, makePlaceholder(entry.name, m_defaultMeshData));
 		}
 		ordered.push_back(entry.name);
 		++expectedId;

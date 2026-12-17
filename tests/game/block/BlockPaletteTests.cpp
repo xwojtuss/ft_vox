@@ -9,6 +9,7 @@
 #include "game/block/BlockData.hpp"
 #include "game/block/BlockPalette.hpp"
 #include "game/block/FsBlockRepository.hpp"
+#include "support/Blocks.hpp"
 #include "support/FakeTextureRepository.hpp"
 #include "support/TemporaryDirectory.hpp"
 
@@ -93,7 +94,7 @@ SCENARIO("A palette fixes the id order and keeps missing blocks", "[block][repos
 	GIVEN("a pack with two blocks") {
 		const test::TemporaryDirectory pack("palette-order");
 		test::FakeTextureRepository    textures;
-		FsBlockRepository              repository(textures);
+		FsBlockRepository              repository(textures, test::makeCubeMesh());
 
 		pack.write("blocks/base/dirt.json", blockJson("dirt"));
 		pack.write("blocks/base/gravel.json", blockJson("gravel"));
@@ -111,6 +112,12 @@ SCENARIO("A palette fixes the id order and keeps missing blocks", "[block][repos
 			}
 			AND_THEN("the uninstalled block becomes a placeholder") {
 				REQUIRE(repository.get("custom:missing").isPlaceholder);
+			}
+			AND_THEN("the placeholder is a cube that asks for a texture under its own name") {
+				const game::block::BlockData& missing = repository.get("custom:missing");
+
+				REQUIRE(missing.meshData.vertices.size() == test::makeCubeMesh().vertices.size());
+				REQUIRE(missing.textureId == "custom:missing");
 			}
 		}
 	}
