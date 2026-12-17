@@ -12,6 +12,7 @@ namespace assets {
 		void loadPacks(const std::filesystem::path& path) override;
 
 		[[nodiscard]] const TextureData& get(std::string_view id) const override;
+		[[nodiscard]] const TextureData* tryGet(std::string_view id) const override;
 
 	private:
 		static constexpr auto TEXTURES_DIR_NAME = "textures";

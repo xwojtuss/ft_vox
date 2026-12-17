@@ -7,6 +7,7 @@
 
 #include "StbTextureLoader.hpp"
 #include "error/Exception.hpp"
+#include "log/Log.hpp"
 #include "platform/filesystem/filesystemUtils.hpp"
 #include "platform/filesystem/resolvePath.hpp"
 
@@ -28,7 +29,13 @@ void FsTextureRepository::loadPacks(const std::filesystem::path& path) {
 			continue;
 		}
 
-		TextureData tex = this->m_textureLoader->toTextureData(entry.path().string());
+		TextureData tex;
+		try {
+			tex = this->m_textureLoader->toTextureData(entry.path().string());
+		} catch (const error::AssetError& exception) {
+			logging::get(error::Domain::Asset).warn("skipping unreadable texture {}", exception.what());
+			continue;
+		}
 
 		const std::string texId = textureId(texDir, entry.path());
 
@@ -44,6 +51,11 @@ const TextureData& FsTextureRepository::get(const std::string_view id) const {
 		throw error::AssetError(static_cast<std::string>(id), "texture id does not exist");
 	}
 	return it->second;
+}
+
+const TextureData* FsTextureRepository::tryGet(const std::string_view id) const {
+	const auto it = this->m_loadedTextures.find(std::string(id));
+	return it == this->m_loadedTextures.end() ? nullptr : &it->second;
 }
 
 std::string FsTextureRepository::textureId(const std::filesystem::path& texDir, const std::filesystem::path& file) {

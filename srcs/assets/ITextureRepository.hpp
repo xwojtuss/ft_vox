@@ -11,5 +11,6 @@ namespace assets {
 
 		virtual void                             loadPacks(const std::filesystem::path& path) = 0;
 		[[nodiscard]] virtual const TextureData& get(std::string_view id) const               = 0;
+		[[nodiscard]] virtual const TextureData* tryGet(std::string_view id) const            = 0;
 	};
 }

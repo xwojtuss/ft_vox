@@ -6,8 +6,10 @@
 #include <ranges>
 #include <utility>
 
+#include "assets/MissingTexture.hpp"
 #include "ecs/component/Components.hpp"
 #include "game/planet/ChunkPriority.hpp"
+#include "log/Log.hpp"
 #include "profiling/Profiler.hpp"
 #include "render/IRenderer.hpp"
 
@@ -36,7 +38,13 @@ ChunkRenderer::ChunkRenderer(game::block::BlockDatas& blockDatas, assets::ITextu
 			continue;
 		}
 
-		assets::TextureData textureData = m_textureRepository.get(block.textureId);
+		const assets::TextureData* found = m_textureRepository.tryGet(block.textureId);
+		if (found == nullptr)
+			logging::get(error::Domain::Asset)
+				.warn("block '{}' uses texture '{}', which is missing; drawing the placeholder instead",
+					  block.qualifiedName(), block.textureId);
+
+		assets::TextureData textureData = found != nullptr ? *found : assets::missingTexture();
 		textureData.pixelPerfect        = true;
 		m_chunkTexture                  = renderer.createTexture(textureData);
 		break;

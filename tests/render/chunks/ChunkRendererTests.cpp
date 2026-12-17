@@ -4,6 +4,7 @@
 #include <limits>
 #include <utility>
 
+#include "assets/MissingTexture.hpp"
 #include "ecs/component/Components.hpp"
 #include "ecs/entity/EntityHandle.hpp"
 #include "render/chunks/ChunkRenderer.hpp"
@@ -386,6 +387,28 @@ SCENARIO("Only a limited number of meshes reach the GPU per frame", "[chunk-rend
 			THEN("all nine chunks are drawn, two per update") {
 				REQUIRE(env.meshCount() == 9);
 				REQUIRE(updates == 5);
+			}
+		}
+	}
+}
+
+SCENARIO("Blocks whose texture does not exist are drawn with the missing texture", "[render][chunks]") {
+	GIVEN("a block whose texture is missing") {
+		game::block::BlockDatas     blockDatas = test::makeBlockDatas();
+		ecs::Registry               registry{blockDatas};
+		test::FakeTextureRepository textures;
+		test::FakeRenderer          renderer;
+		test::ManualThreadPool      pool;
+		profiling::ClientStats      stats;
+
+		textures.isMissing = true;
+
+		WHEN("the chunk renderer is created") {
+			const ChunkRenderer chunkRenderer(blockDatas, textures, registry, renderer, pool, stats);
+
+			THEN("the chunk texture is the missing texture") {
+				REQUIRE(renderer.createdTexturePixels.size() == 1);
+				REQUIRE(renderer.createdTexturePixels.front() == assets::missingTexture().pixels);
 			}
 		}
 	}
