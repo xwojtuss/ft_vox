@@ -12,6 +12,7 @@ Registry::Registry(game::block::BlockDatas blockDatas) : m_blockDatas(std::move(
 	describeComponentAs<component::Transform>("Transform");
 	describeComponentAs<component::Velocity>("Velocity");
 	describeComponentAs<component::Camera>("Camera");
+	describeComponentAs<component::ChunkLoader>("Chunk loader");
 	describeComponentAs<component::Mesh>("Mesh");
 	describeComponentAs<component::Texture>("Texture");
 	describeComponentAs<component::Input>("Input");

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <concepts>
 #include <mutex>
 #include <vector>
 
@@ -13,6 +14,9 @@ namespace concurrency {
 	public:
 		void                         push(T item);
 		[[nodiscard]] std::vector<T> drain();
+
+		template<std::invocable Produce>
+		void pushOrFallback(Produce&& produce, T fallback);
 	};
 }
 

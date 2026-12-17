@@ -8,6 +8,7 @@
 #include "ecs/entity/EntityHandle.hpp"
 #include "game/planet/ChunkOrder.hpp"
 #include "render/chunks/ChunkRenderer.hpp"
+#include "support/Assertions.hpp"
 #include "support/Blocks.hpp"
 #include "support/FakeRenderer.hpp"
 #include "support/FakeTextureRepository.hpp"
@@ -106,6 +107,41 @@ namespace {
 			return order;
 		}
 	};
+}
+
+SCENARIO("A job queue without room for any job is a bug", "[chunk-renderer][assert]") {
+	GIVEN("settings that allow no queued job per worker") {
+		THEN("the renderer refuses them") {
+			REQUIRE_THROWS_AS(RendererEnv(1, 0), test::AssertionFailed);
+		}
+	}
+}
+
+SCENARIO("A chunk ready to be meshed waits again when a neighbour is requested", "[chunk-renderer]") {
+	GIVEN("a solid chunk that was delivered and not meshed yet") {
+		RendererEnv env;
+		env.load({0, 0, 0}, solidChunk());
+
+		WHEN("a neighbour is requested before the next frame") {
+			env.chunkRenderer.onChunkRequested(ChunkRequestedEvent({1, 0, 0}));
+			env.chunkRenderer.update();
+
+			THEN("no mesh job is started for it") {
+				REQUIRE(env.pool.pending() == 0);
+				REQUIRE_FALSE(env.chunkRenderer.isIdle());
+			}
+
+			AND_WHEN("that neighbour is dropped without ever arriving") {
+				env.unload({1, 0, 0});
+				env.settle();
+
+				THEN("the chunk is meshed after all") {
+					REQUIRE(env.drawnChunkCount() == 1);
+					REQUIRE(env.chunkRenderer.isIdle());
+				}
+			}
+		}
+	}
 }
 
 SCENARIO("A chunk without neighbours shows only its top", "[chunk-renderer]") {
@@ -412,6 +448,39 @@ SCENARIO("Only a limited number of meshes reach the GPU per frame", "[chunk-rend
 			THEN("all nine chunks are drawn, two per update") {
 				REQUIRE(env.meshCount() == 9);
 				REQUIRE(updates == 5);
+			}
+		}
+	}
+}
+
+SCENARIO("Meshes waiting for the GPU count against the job limit", "[chunk-renderer]") {
+	GIVEN("a renderer that uploads one mesh per update and keeps at most four meshing jobs, and twelve solid chunks") {
+		RendererEnv env(1, 4);
+		for (int i = 0; i < 12; ++i)
+			env.load({i * 10, 0, 0}, solidChunk());
+		env.chunkRenderer.update();
+		REQUIRE(env.pool.pending() == 4);
+
+		WHEN("the four meshes are built and the world is updated") {
+			env.pool.runAll();
+			env.chunkRenderer.update();
+
+			THEN("one mesh reached the GPU and only its place is given to a new job") {
+				REQUIRE(env.meshCount() == 1);
+				REQUIRE(env.pool.pending() == 1);
+			}
+		}
+
+		WHEN("the world is updated until it is idle") {
+			int updates = 0;
+			while (!env.chunkRenderer.isIdle() && updates < 50) {
+				env.pool.runAll();
+				env.chunkRenderer.update();
+				++updates;
+			}
+
+			THEN("every chunk is drawn") {
+				REQUIRE(env.meshCount() == 12);
 			}
 		}
 	}

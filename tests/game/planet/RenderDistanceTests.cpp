@@ -1,10 +1,15 @@
 #include <catch2/catch_test_macros.hpp>
 
-#include "game/planet/RenderDistance.hpp"
+#include <vector>
 
+#include "game/planet/RenderDistance.hpp"
+#include "support/RenderArea.hpp"
+
+using game::planet::chunkOffsetsWithin;
 using game::planet::isWithinRenderDistance;
 using game::planet::RenderDistance;
 using game::planet::renderDistanceReach;
+using game::planet::widenedBy;
 
 SCENARIO("The render distance is an ellipsoid of chunks around the player", "[render-distance]") {
 	GIVEN("the same render distance on every axis") {
@@ -63,6 +68,40 @@ SCENARIO("The reach of a render distance is the box that holds its ellipsoid", "
 		THEN("the reach is half of them in every direction, rounded down") {
 			REQUIRE(renderDistanceReach({6, 4, 2}) == glm::ivec3(3, 2, 1));
 			REQUIRE(renderDistanceReach({7, 1, 0}) == glm::ivec3(3, 0, 0));
+		}
+	}
+}
+
+SCENARIO("Widening a render distance adds whole chunks on every side", "[render-distance]") {
+	GIVEN("an even and an odd render distance") {
+		constexpr RenderDistance even = {4, 2, 4};
+		constexpr RenderDistance odd  = {5, 3, 5};
+
+		THEN("one more chunk per side reaches one chunk further, whatever the parity") {
+			REQUIRE(renderDistanceReach(widenedBy(even, 1)) == renderDistanceReach(even) + 1);
+			REQUIRE(renderDistanceReach(widenedBy(odd, 1)) == renderDistanceReach(odd) + 1);
+		}
+		AND_THEN("no extra chunk changes nothing") {
+			REQUIRE(widenedBy(even, 0) == even);
+		}
+	}
+}
+
+SCENARIO("The chunks within a render distance are listed as offsets from the player", "[render-distance]") {
+	GIVEN("a flattened render distance") {
+		constexpr RenderDistance flattened = {6, 2, 6};
+
+		THEN("exactly the chunks inside the ellipsoid are listed, each once") {
+			const std::vector<glm::ivec3> offsets = chunkOffsetsWithin(flattened);
+
+			REQUIRE(test::toSet(offsets) == test::renderAreaAround({0, 0, 0}, flattened));
+			REQUIRE(offsets.size() == test::renderAreaSize(flattened));
+		}
+	}
+
+	GIVEN("a render distance of 0 on one axis") {
+		THEN("nothing is listed") {
+			REQUIRE(chunkOffsetsWithin({6, 0, 6}).empty());
 		}
 	}
 }

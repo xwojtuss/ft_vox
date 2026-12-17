@@ -1,6 +1,10 @@
 #include "ecs/system/types/ChunkRenderSystem.hpp"
 #include "ecs/Registry.hpp"
-#include "ecs/ViewerLookup.hpp"
+
+#include <optional>
+#include <utility>
+
+#include "error/Assert.hpp"
 
 using namespace ecs;
 
@@ -12,7 +16,15 @@ ChunkRenderSystem::ChunkRenderSystem(Registry& registry, render::IRenderer& rend
 }
 
 void ChunkRenderSystem::onRender([[maybe_unused]] const RenderEvent& event) {
-	m_chunkRenderer.setViewer(findViewer(*m_registry).value_or(game::planet::Viewer{}));
+	std::optional<game::planet::Viewer> camera;
+	for (auto&& [entity, transform, cameraComponent]: entities()) {
+		static_cast<void>(cameraComponent);
+		DEBUG_ASSERT(!camera.has_value(), "only one camera is supported", std::to_underlying(entity));
+		camera = game::planet::Viewer{.position = transform.position, .forward = transform.forward()};
+	}
+
+	if (camera.has_value())
+		m_chunkRenderer.setViewer(*camera);
 	m_chunkRenderer.update();
 }
 

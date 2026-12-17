@@ -2,7 +2,7 @@
 
 #include <algorithm>
 #include <glm/geometric.hpp>
-#include <ranges>
+#include <iterator>
 #include <tuple>
 
 #include "game/planet/ChunkSize.hpp"
@@ -14,7 +14,22 @@ namespace {
 	constexpr float fullPenaltyDistanceInChunks = 2.0f;
 	constexpr float tinyLength                  = 1e-4f;
 
+	constexpr unsigned int priorityLevelsPerJob   = 128;
+	constexpr unsigned int lowestLevelOfJob       = priorityLevelsPerJob - 1;
+	constexpr float        priorityLevelsPerChunk = 2.0f;
+
+	constexpr std::size_t refillFraction = 4;
+
 	constexpr glm::vec3 chunkSize = glm::vec3(chunkXSize, chunkYSize, chunkZSize);
+
+	struct Candidate {
+		float      cost{};
+		glm::ivec3 chunk{};
+	};
+
+	[[nodiscard]] auto urgency(const Candidate& candidate) {
+		return std::tuple(candidate.cost, candidate.chunk.x, candidate.chunk.y, candidate.chunk.z);
+	}
 }
 
 glm::ivec3 game::planet::chunkContaining(const glm::vec3& position) {
@@ -36,33 +51,39 @@ float game::planet::chunkOrderCost(const glm::ivec3 chunk, const Viewer& viewer)
 	return distance + (behindPenaltyInChunks * behind * ramp);
 }
 
-// TODO: it is a possible bottleneck
-std::vector<glm::ivec3> game::planet::mostUrgentChunks(const std::vector<glm::ivec3>& chunks, const std::size_t count,
-													   const Viewer& viewer) {
-	struct Candidate {
-		float      cost;
-		glm::ivec3 chunk;
-	};
+concurrency::Priority game::planet::chunkJobPriority(const ChunkJob job, const float cost) {
+	const float        levels   = std::clamp(cost * priorityLevelsPerChunk, 0.0f, static_cast<float>(lowestLevelOfJob));
+	const unsigned int nearness = lowestLevelOfJob - static_cast<unsigned int>(levels);
+	const unsigned int firstLevel = job == ChunkJob::Mesh ? priorityLevelsPerJob : 0U;
 
+	return static_cast<concurrency::Priority>(firstLevel + nearness);
+}
+
+std::vector<glm::ivec3> game::planet::mostUrgentChunks(const std::unordered_set<glm::ivec3>& chunks,
+													   const std::size_t count, const Viewer& viewer) {
 	std::vector<Candidate> candidates;
 	candidates.reserve(chunks.size());
 	for (const glm::ivec3& chunk: chunks)
 		candidates.push_back({.cost = chunkOrderCost(chunk, viewer), .chunk = chunk});
 
-	const std::size_t kept = std::min(count, candidates.size());
-	std::ranges::partial_sort(candidates, candidates.begin() + static_cast<std::ptrdiff_t>(kept),
-							  [](const Candidate& a, const Candidate& b) {
-								  return std::tie(a.cost, a.chunk.x, a.chunk.y, a.chunk.z) <
-										 std::tie(b.cost, b.chunk.x, b.chunk.y, b.chunk.z);
-							  });
+	const auto kept = candidates.begin() + static_cast<std::ptrdiff_t>(std::min(count, candidates.size()));
+	std::ranges::nth_element(candidates, kept, std::less{}, urgency);
+	std::ranges::sort(candidates.begin(), kept, std::less{}, urgency);
 
-	std::vector<glm::ivec3> result;
-	result.reserve(kept);
-	for (const Candidate& candidate: candidates | std::views::take(kept))
-		result.push_back(candidate.chunk);
-	return result;
+	std::vector<glm::ivec3> urgent;
+	urgent.reserve(static_cast<std::size_t>(kept - candidates.begin()));
+	std::ranges::transform(candidates.begin(), kept, std::back_inserter(urgent), &Candidate::chunk);
+	return urgent;
 }
 
 std::size_t game::planet::jobQueueLimit(const concurrency::IThreadPool& pool, const std::size_t jobsPerWorker) {
 	return std::max<std::size_t>(1, pool.workerCount()) * jobsPerWorker;
+}
+
+std::size_t game::planet::jobsToStart(const std::size_t queueLimit, const std::size_t unfinishedJobs) {
+	if (unfinishedJobs >= queueLimit)
+		return 0;
+
+	const std::size_t freeSlots = queueLimit - unfinishedJobs;
+	return freeSlots >= std::max<std::size_t>(1, queueLimit / refillFraction) ? freeSlots : 0;
 }

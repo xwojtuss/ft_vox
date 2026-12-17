@@ -1,18 +1,20 @@
 #include "game/planet/ChunkStreamer.hpp"
 
-#include <glm/vector_relational.hpp>
 #include <ranges>
 #include <utility>
 #include <vector>
 
 #include "error/Assert.hpp"
 #include "game/planet/ChunkEvents.hpp"
+#include "log/Log.hpp"
 
 using namespace game::planet;
 
 ChunkStreamer::ChunkStreamer(ecs::Dispatcher& dispatcher, concurrency::IThreadPool& pool, profiling::ServerStats& stats,
 							 const Seed seed, const ChunkStreamSettings settings) :
-	m_chunkLoader(seed), m_dispatcher(dispatcher), m_pool(pool), m_stats(stats), m_settings(settings) {
+	m_chunkLoader(seed), m_dispatcher(dispatcher), m_pool(pool), m_stats(stats), m_settings(settings),
+	m_nearOffsets(chunkOffsetsWithin(settings.renderDistance)) {
+	ASSERT(settings.queuedJobsPerWorker > 0, "a job queue of zero never starts any chunk generation");
 }
 
 ChunkStreamer::~ChunkStreamer() {
@@ -29,26 +31,6 @@ void ChunkStreamer::requestChunk(const glm::ivec3 chunkPosition) {
 	concurrency::cancelAndErase(m_inFlight, chunkPosition);
 	m_waiting.insert(chunkPosition);
 	m_dispatcher.emit(ChunkRequestedEvent(chunkPosition));
-}
-
-void ChunkStreamer::requestRange(const glm::ivec3 start, const glm::ivec3 end) {
-	for (int x = start.x; x <= end.x; ++x)
-		for (int y = start.y; y <= end.y; ++y)
-			for (int z = start.z; z <= end.z; ++z)
-				requestChunk({x, y, z});
-}
-
-void ChunkStreamer::unloadChunk(const glm::ivec3 chunkPosition) {
-	removeChunk(chunkPosition);
-	refreshStats();
-}
-
-void ChunkStreamer::unloadRange(const glm::ivec3 start, const glm::ivec3 end) {
-	for (int x = start.x; x <= end.x; ++x)
-		for (int y = start.y; y <= end.y; ++y)
-			for (int z = start.z; z <= end.z; ++z)
-				removeChunk({x, y, z});
-	refreshStats();
 }
 
 bool ChunkStreamer::eraseLoadedChunk(const glm::ivec3 chunkPosition) {
@@ -70,18 +52,6 @@ void ChunkStreamer::removeChunk(const glm::ivec3 chunkPosition) {
 		m_dispatcher.emit(ChunkUnloadedEvent(chunkPosition));
 }
 
-void ChunkStreamer::setBlock(const glm::ivec3 chunkPosition, const glm::ivec3 blockPosition, const Block& block) {
-	const auto chunk = m_chunks.find(chunkPosition);
-	DEBUG_ASSERT(chunk != m_chunks.end(), "block set in a chunk that is not loaded", chunkPosition.x, chunkPosition.y,
-				 chunkPosition.z);
-
-	m_chunkDataBytes -= chunk->second.dataBytes();
-	chunk->second.setBlock(blockPosition.x, blockPosition.y, blockPosition.z, block);
-	m_chunkDataBytes += chunk->second.dataBytes();
-	refreshStats();
-	m_dispatcher.emit(ChunkChangedEvent(chunkPosition, blockPosition, chunk->second));
-}
-
 void ChunkStreamer::update() {
 	integrateGeneratedChunks();
 	followViewer();
@@ -90,12 +60,15 @@ void ChunkStreamer::update() {
 }
 
 void ChunkStreamer::followViewer() {
-	const glm::ivec3 viewerChunk = chunkContaining(m_viewer.position);
+	if (!m_viewer.has_value())
+		return;
+
+	const glm::ivec3 viewerChunk = chunkContaining(m_viewer->position);
 	if (m_viewerChunk == viewerChunk)
 		return;
 	m_viewerChunk = viewerChunk;
 
-	if (glm::any(glm::equal(m_settings.renderDistance, RenderDistance(0))))
+	if (coversNothing(m_settings.renderDistance))
 		return;
 
 	unloadFarChunks(viewerChunk);
@@ -103,7 +76,7 @@ void ChunkStreamer::followViewer() {
 }
 
 void ChunkStreamer::unloadFarChunks(const glm::ivec3 viewerChunk) {
-	const RenderDistance keptDistance = m_settings.renderDistance + m_settings.unloadMargin;
+	const RenderDistance keptDistance = widenedBy(m_settings.renderDistance, m_settings.unloadMargin);
 	const auto           isFar        = [&](const glm::ivec3& position) {
         return !isWithinRenderDistance(position - viewerChunk, keptDistance);
 	};
@@ -121,31 +94,25 @@ void ChunkStreamer::unloadFarChunks(const glm::ivec3 viewerChunk) {
 
 	for (const glm::ivec3& position: farChunks)
 		removeChunk(position);
-	refreshStats();
 }
 
 void ChunkStreamer::requestNearChunks(const glm::ivec3 viewerChunk) {
-	const glm::ivec3 reach = renderDistanceReach(m_settings.renderDistance);
-
-	for (int x = -reach.x; x <= reach.x; ++x) {
-		for (int y = -reach.y; y <= reach.y; ++y) {
-			for (int z = -reach.z; z <= reach.z; ++z) {
-				if (!isWithinRenderDistance({x, y, z}, m_settings.renderDistance))
-					continue;
-
-				const glm::ivec3 position = viewerChunk + glm::ivec3(x, y, z);
-				if (!m_chunks.contains(position) && !m_waiting.contains(position) && !m_inFlight.contains(position))
-					requestChunk(position);
-			}
-		}
+	for (const glm::ivec3& offset: m_nearOffsets) {
+		const glm::ivec3 position = viewerChunk + offset;
+		if (!m_chunks.contains(position) && !m_waiting.contains(position) && !m_inFlight.contains(position))
+			requestChunk(position);
 	}
 }
 
 void ChunkStreamer::integrateGeneratedChunks() {
 	for (GeneratedChunk& result: m_generated->drain()) {
 		--m_runningJobs;
-		if (result.token.isCancelled() || !result.chunk)
+		if (result.token.isCancelled())
 			continue;
+		if (!result.chunk) {
+			giveUpOn(result.position);
+			continue;
+		}
 
 		m_inFlight.erase(result.position);
 		eraseLoadedChunk(result.position);
@@ -155,31 +122,46 @@ void ChunkStreamer::integrateGeneratedChunks() {
 	}
 }
 
+void ChunkStreamer::giveUpOn(const glm::ivec3 chunkPosition) {
+	m_inFlight.erase(chunkPosition);
+	logging::app().error("Chunk ({}, {}, {}) could not be generated; it is requested again when the player enters "
+						 "another chunk",
+						 chunkPosition.x, chunkPosition.y, chunkPosition.z);
+
+	if (const auto loaded = m_chunks.find(chunkPosition); loaded != m_chunks.end())
+		m_dispatcher.emit(ChunkLoadedEvent(chunkPosition, loaded->second));
+	else
+		m_dispatcher.emit(ChunkUnloadedEvent(chunkPosition));
+}
+
 void ChunkStreamer::startGenerationJobs() {
-	const std::size_t queueLimit = jobQueueLimit(m_pool, m_settings.queuedJobsPerWorker);
-	if (m_waiting.empty() || m_runningJobs >= queueLimit)
+	const std::size_t count = jobsToStart(jobQueueLimit(m_pool, m_settings.queuedJobsPerWorker), m_runningJobs);
+	if (m_waiting.empty() || count == 0)
 		return;
 
-	const std::vector waiting(m_waiting.begin(), m_waiting.end());
-	for (const glm::ivec3& position: mostUrgentChunks(waiting, queueLimit - m_runningJobs, m_viewer)) {
+	const Viewer viewer = m_viewer.value_or(Viewer{});
+	for (const glm::ivec3& position: mostUrgentChunks(m_waiting, count, viewer)) {
 		m_waiting.erase(position);
-
-		const concurrency::CancelToken token;
-		m_inFlight[position] = token;
-		++m_runningJobs;
-
-		m_pool.submit(generationJobPriority, [loader = &m_chunkLoader, position, token, results = m_generated] {
-			if (token.isCancelled()) {
-				results->push({.position = position, .token = token, .chunk = nullptr});
-				return;
-			}
-			results->push({.position = position, .token = token, .chunk = loader->loadChunk(position)});
-		});
+		submitGenerationJob(position, viewer);
 	}
 }
 
-bool ChunkStreamer::isLoaded(const glm::ivec3 chunkPosition) const {
-	return m_chunks.contains(chunkPosition);
+void ChunkStreamer::submitGenerationJob(const glm::ivec3 chunkPosition, const Viewer& viewer) {
+	const concurrency::CancelToken token;
+	m_inFlight[chunkPosition] = token;
+	++m_runningJobs;
+
+	m_pool.submit(chunkJobPriority(ChunkJob::Generate, chunkOrderCost(chunkPosition, viewer)),
+				  [loader = &m_chunkLoader, chunkPosition, token, results = m_generated] {
+					  results->pushOrFallback(
+						  [&] {
+							  return GeneratedChunk{.position = chunkPosition,
+													.token    = token,
+													.chunk    = token.isCancelled() ? nullptr
+																					: loader->loadChunk(chunkPosition)};
+						  },
+						  {.position = chunkPosition, .token = token, .chunk = nullptr});
+				  });
 }
 
 bool ChunkStreamer::isIdle() const {

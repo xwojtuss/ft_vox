@@ -9,6 +9,7 @@
 #include "concurrency/IThreadPool.hpp"
 #include "game/planet/ChunkOrder.hpp"
 #include "game/planet/ChunkStreamer.hpp"
+#include "support/Assertions.hpp"
 #include "support/Blocks.hpp"
 #include "support/ChunkEventRecorder.hpp"
 #include "support/ManualThreadPool.hpp"
@@ -40,10 +41,12 @@ namespace {
 		ChunkStreamer            streamer;
 
 		explicit StreamerEnv(const RenderDistance renderDistance      = noStreaming,
-							 const std::size_t    queuedJobsPerWorker = game::planet::defaultQueuedJobsPerWorker) :
-			streamer(
-				dispatcher, pool, stats, test::seed,
-				ChunkStreamSettings{.renderDistance = renderDistance, .queuedJobsPerWorker = queuedJobsPerWorker}) {
+							 const std::size_t    queuedJobsPerWorker = game::planet::defaultQueuedJobsPerWorker,
+							 const unsigned short unloadMargin        = game::planet::defaultUnloadMargin) :
+			streamer(dispatcher, pool, stats, test::seed,
+					 ChunkStreamSettings{.renderDistance      = renderDistance,
+										 .unloadMargin        = unloadMargin,
+										 .queuedJobsPerWorker = queuedJobsPerWorker}) {
 			recorder.listenTo(dispatcher);
 			streamer.setViewer(atSpawnLookingNorth);
 		}
@@ -115,7 +118,19 @@ SCENARIO("The chunks around the player are announced at once and delivered later
 				REQUIRE(env.recorder.loaded.front().first == glm::ivec3(0, 0, 0));
 				REQUIRE(env.stats.loadedChunks == 1);
 			}
-			AND_THEN("the free place in the pool is filled with the next chunk") {
+			AND_THEN("one free place is not worth sorting the waiting chunks again, so nothing new is handed over") {
+				REQUIRE(env.pool.pending() == poolLimit - 1);
+			}
+		}
+
+		WHEN("the pool finishes a quarter of its jobs and the world is updated") {
+			env.streamer.update();
+			env.pool.runNext();
+			env.pool.runNext();
+			env.streamer.update();
+
+			THEN("the free places in the pool are filled with the next chunks") {
+				REQUIRE(env.recorder.loaded.size() == 2);
 				REQUIRE(env.pool.pending() == poolLimit);
 			}
 		}
@@ -146,6 +161,45 @@ SCENARIO("The chunks around the player are announced at once and delivered later
 				REQUIRE(env.stats.chunkDataBytes % bytesPerChunk == 0);
 				REQUIRE(env.stats.chunkDataBytes < env.stats.loadedChunks * bytesPerChunk);
 			}
+		}
+	}
+}
+
+SCENARIO("Nothing is streamed until the streamer knows where the player is", "[chunk-streamer]") {
+	GIVEN("a streamer with a render distance that was never told where the player is") {
+		ecs::Dispatcher          dispatcher;
+		test::ChunkEventRecorder recorder;
+		recorder.listenTo(dispatcher);
+		test::ManualThreadPool pool;
+		profiling::ServerStats stats;
+		ChunkStreamer          streamer(dispatcher, pool, stats, test::seed,
+										ChunkStreamSettings{.renderDistance = spawnRenderDistance});
+
+		WHEN("it is updated") {
+			streamer.update();
+
+			THEN("nothing is requested or generated") {
+				REQUIRE(recorder.requested.empty());
+				REQUIRE(pool.pending() == 0);
+				REQUIRE(streamer.isIdle());
+			}
+		}
+
+		WHEN("it is told where the player is") {
+			streamer.setViewer({.position = {(16.0f * 30) + 8.0f, 8.0f, 8.0f}, .forward = {0.0f, 0.0f, -1.0f}});
+			streamer.update();
+
+			THEN("the area around the player is requested, not the area around the origin") {
+				REQUIRE(test::toSet(recorder.requested) == test::renderAreaAround({30, 0, 0}, spawnRenderDistance));
+			}
+		}
+	}
+}
+
+SCENARIO("A job queue without room for any job is a bug", "[chunk-streamer][assert]") {
+	GIVEN("settings that allow no queued job per worker") {
+		THEN("the streamer refuses them") {
+			REQUIRE_THROWS_AS(StreamerEnv(spawnRenderDistance, 0), test::AssertionFailed);
 		}
 	}
 }
@@ -206,8 +260,8 @@ SCENARIO("The order follows a player who turns around", "[chunk-streamer][order]
 		env.generateOneAtATime(10);
 		const size_t generatedBeforeTurning = env.recorder.loaded.size();
 		REQUIRE(generatedBeforeTurning == 10);
-		REQUIRE_FALSE(env.streamer.isLoaded({0, 0, 3}));
-		REQUIRE_FALSE(env.streamer.isLoaded({0, 0, -3}));
+		REQUIRE_FALSE(env.recorder.isLoaded({0, 0, 3}));
+		REQUIRE_FALSE(env.recorder.isLoaded({0, 0, -3}));
 
 		WHEN("the player turns around and the rest is generated") {
 			env.streamer.setViewer(atSpawnLookingSouth);
@@ -260,8 +314,8 @@ SCENARIO("Chunks are requested around the player's chunk as they move", "[chunk-
 			}
 			AND_THEN("they are generated and the old chunks are still there") {
 				env.settle();
-				REQUIRE(env.streamer.isLoaded({-1, 0, 0}));
-				REQUIRE(env.streamer.isLoaded({2, 0, 0}));
+				REQUIRE(env.recorder.isLoaded({-1, 0, 0}));
+				REQUIRE(env.recorder.isLoaded({2, 0, 0}));
 				REQUIRE(env.stats.loadedChunks == env.recorder.requested.size());
 				REQUIRE(env.recorder.unloaded.empty());
 			}
@@ -279,8 +333,8 @@ SCENARIO("Chunks are requested around the player's chunk as they move", "[chunk-
 			}
 			AND_THEN("the chunks above are generated and nothing is unloaded") {
 				env.settle();
-				REQUIRE(env.streamer.isLoaded({0, 3, 0}));
-				REQUIRE(env.streamer.isLoaded({0, -2, 0}));
+				REQUIRE(env.recorder.isLoaded({0, 3, 0}));
+				REQUIRE(env.recorder.isLoaded({0, -2, 0}));
 				REQUIRE(env.recorder.unloaded.empty());
 			}
 		}
@@ -290,9 +344,9 @@ SCENARIO("Chunks are requested around the player's chunk as they move", "[chunk-
 			env.settle();
 
 			THEN("chunks far below are generated too, as the range applies to every axis") {
-				REQUIRE(env.streamer.isLoaded({0, -5, 0}));
-				REQUIRE(env.streamer.isLoaded({0, -7, 0}));
-				REQUIRE_FALSE(env.streamer.isLoaded({0, -8, 0}));
+				REQUIRE(env.recorder.isLoaded({0, -5, 0}));
+				REQUIRE(env.recorder.isLoaded({0, -7, 0}));
+				REQUIRE_FALSE(env.recorder.isLoaded({0, -8, 0}));
 			}
 		}
 
@@ -301,11 +355,11 @@ SCENARIO("Chunks are requested around the player's chunk as they move", "[chunk-
 			env.settle();
 
 			THEN("a whole new area is generated around them") {
-				REQUIRE(env.streamer.isLoaded({20, 0, 0}));
+				REQUIRE(env.recorder.isLoaded({20, 0, 0}));
 				REQUIRE(env.stats.loadedChunks == chunksAroundSpawn);
 			}
 			AND_THEN("every chunk of the old area is unloaded") {
-				REQUIRE_FALSE(env.streamer.isLoaded({0, 0, 0}));
+				REQUIRE_FALSE(env.recorder.isLoaded({0, 0, 0}));
 				REQUIRE(test::toSet(env.recorder.unloaded) == test::renderAreaAround({0, 0, 0}, spawnRenderDistance));
 			}
 		}
@@ -322,7 +376,7 @@ SCENARIO("Chunks the player left behind are unloaded, with some margin", "[chunk
 			env.settle();
 
 			THEN("chunks just outside the render distance are kept, so walking back and forth does not reload them") {
-				REQUIRE(env.streamer.isLoaded({-1, 0, 0}));
+				REQUIRE(env.recorder.isLoaded({-1, 0, 0}));
 				REQUIRE(env.recorder.unloaded.empty());
 			}
 		}
@@ -332,12 +386,12 @@ SCENARIO("Chunks the player left behind are unloaded, with some margin", "[chunk
 			env.settle();
 
 			THEN("chunks beyond the margin are unloaded and announced") {
-				REQUIRE_FALSE(env.streamer.isLoaded({-1, 0, 0}));
+				REQUIRE_FALSE(env.recorder.isLoaded({-1, 0, 0}));
 				REQUIRE(std::ranges::find(env.recorder.unloaded, glm::ivec3(-1, 0, 0)) != env.recorder.unloaded.end());
 			}
 			AND_THEN("the chunks around the player stay loaded") {
-				REQUIRE(env.streamer.isLoaded({3, 0, 0}));
-				REQUIRE(env.streamer.isLoaded({2, 0, 0}));
+				REQUIRE(env.recorder.isLoaded({3, 0, 0}));
+				REQUIRE(env.recorder.isLoaded({2, 0, 0}));
 			}
 			AND_THEN("they no longer count as loaded") {
 				REQUIRE(env.stats.loadedChunks == env.recorder.requested.size() - env.recorder.unloaded.size());
@@ -355,6 +409,23 @@ SCENARIO("Chunks the player left behind are unloaded, with some margin", "[chunk
 				const test::ChunkSet bothAreas = test::unionOf(test::renderAreaAround({0, 0, 0}, spawnRenderDistance),
 															   test::renderAreaAround({1, 0, 0}, spawnRenderDistance));
 				REQUIRE(env.recorder.requested.size() == bothAreas.size());
+			}
+		}
+	}
+
+	GIVEN("an even render distance and a margin of a single chunk") {
+		constexpr RenderDistance evenRenderDistance = {4, 2, 4};
+		StreamerEnv              env(evenRenderDistance, game::planet::defaultQueuedJobsPerWorker, 1);
+		env.settle();
+
+		WHEN("the player walks one chunk away and back") {
+			env.streamer.setViewer({.position = {16.0f + 8.0f, 8.0f, 8.0f}, .forward = {1.0f, 0.0f, 0.0f}});
+			env.settle();
+			env.streamer.setViewer(atSpawnLookingNorth);
+			env.settle();
+
+			THEN("the margin still keeps the chunks they left, so nothing is unloaded") {
+				REQUIRE(env.recorder.unloaded.empty());
 			}
 		}
 	}
@@ -386,7 +457,7 @@ SCENARIO("Chunks the player left behind are unloaded, with some margin", "[chunk
 			env.settle();
 
 			THEN("the chunk that was requested by hand stays loaded") {
-				REQUIRE(env.streamer.isLoaded({40, -1, 40}));
+				REQUIRE(env.recorder.isLoaded({40, -1, 40}));
 				REQUIRE(env.recorder.unloaded.empty());
 			}
 		}
@@ -417,163 +488,38 @@ SCENARIO("What is generated is what the terrain makes there", "[chunk-streamer]"
 	}
 }
 
-SCENARIO("A chunk that is unloaded before it is generated never arrives", "[chunk-streamer]") {
-	constexpr glm::ivec3 chunk(300, -1, 300);
-
-	GIVEN("a chunk that was requested but not handed to the pool yet") {
-		StreamerEnv env;
-		env.streamer.requestChunk(chunk);
-
-		WHEN("it is unloaded") {
-			env.streamer.unloadChunk(chunk);
-			env.settle();
-
-			THEN("the unload is announced, the chunk never arrives, and nothing is left waiting") {
-				REQUIRE(env.recorder.unloaded == std::vector{chunk});
-				REQUIRE(env.recorder.loaded.empty());
-				REQUIRE_FALSE(env.streamer.isLoaded(chunk));
-				REQUIRE(env.streamer.isIdle());
-			}
-		}
-	}
-
-	GIVEN("a chunk whose generation job is in the pool but has not run yet") {
-		StreamerEnv env;
-		env.streamer.requestChunk(chunk);
-		env.streamer.update();
-		REQUIRE(env.pool.pending() == 1);
-
-		WHEN("it is unloaded before the pool gets to it") {
-			env.streamer.unloadChunk(chunk);
-			env.settle();
-
-			THEN("the chunk never arrives and the pool is free again") {
-				REQUIRE(env.recorder.loaded.empty());
-				REQUIRE_FALSE(env.streamer.isLoaded(chunk));
-				REQUIRE(env.streamer.isIdle());
-				REQUIRE(env.pool.pending() == 0);
-			}
-		}
-	}
-
-	GIVEN("a chunk that was generated") {
-		StreamerEnv env;
-		env.streamer.requestChunk(chunk);
-		env.settle();
-		REQUIRE(env.streamer.isLoaded(chunk));
-
-		WHEN("it is unloaded") {
-			env.streamer.unloadChunk(chunk);
-
-			THEN("the unload is announced and the statistics drop") {
-				REQUIRE(env.recorder.unloaded == std::vector{chunk});
-				REQUIRE_FALSE(env.streamer.isLoaded(chunk));
-				REQUIRE(env.stats.loadedChunks == 0);
-				REQUIRE(env.stats.chunkDataBytes == 0);
-			}
-		}
-	}
-
-	GIVEN("a chunk that was never requested") {
-		StreamerEnv env;
-
-		THEN("unloading it announces nothing") {
-			env.streamer.unloadChunk(chunk);
-			REQUIRE(env.recorder.unloaded.empty());
-		}
-	}
-
-	GIVEN("a range of loaded chunks") {
-		StreamerEnv env;
-		env.streamer.requestRange({70, -1, 70}, {71, -1, 71});
-		env.settle();
-
-		WHEN("the range is unloaded") {
-			env.streamer.unloadRange({70, -1, 70}, {71, -1, 71});
-
-			THEN("every chunk of it is announced as unloaded") {
-				REQUIRE(env.recorder.unloaded.size() == 4);
-				REQUIRE(env.stats.loadedChunks == 0);
-			}
-		}
-	}
-}
-
-SCENARIO("Changing a block announces the changed chunk as a snapshot", "[chunk-streamer]") {
-	constexpr glm::ivec3 chunk(310, -1, 310);
-
-	GIVEN("a loaded solid chunk") {
-		StreamerEnv env;
-		env.streamer.requestChunk(chunk);
-		env.settle();
-		const size_t bytesBefore = env.stats.chunkDataBytes;
-
-		WHEN("a block of it is removed") {
-			env.streamer.setBlock(chunk, {5, 6, 7}, game::Block());
-
-			THEN("the change is announced with the block's position and the chunk without that block") {
-				REQUIRE(env.recorder.changed.size() == 1);
-				REQUIRE(env.recorder.changed.front().position == chunk);
-				REQUIRE(env.recorder.changed.front().blockPosition == glm::ivec3(5, 6, 7));
-				REQUIRE(env.recorder.changed.front().chunk.getBlock(5, 6, 7).id == 0);
-			}
-			AND_THEN("the chunk that was announced when it loaded still has the block") {
-				REQUIRE(env.recorder.loaded.front().second.getBlock(5, 6, 7).id != 0);
-			}
-			AND_THEN("the memory use is unchanged, as the chunk still holds blocks") {
-				REQUIRE(env.stats.chunkDataBytes == bytesBefore);
-			}
-		}
-	}
-}
-
 SCENARIO("The memory use of the loaded chunks follows what is loaded", "[chunk-streamer]") {
-	constexpr size_t bytesPerChunk = game::planet::chunkVolume * sizeof(game::Block);
-
-	GIVEN("a loaded chunk far above the terrain, which holds only air") {
-		constexpr glm::ivec3 airChunk(310, 12, 310);
-		StreamerEnv          env;
-		env.streamer.requestChunk(airChunk);
+	GIVEN("the chunks around the player, generated") {
+		StreamerEnv env(spawnRenderDistance);
 		env.settle();
-		REQUIRE(env.stats.chunkDataBytes == 0);
 
-		WHEN("a block is placed in it") {
-			env.streamer.setBlock(airChunk, {1, 1, 1}, game::Block(test::dirt));
+		THEN("the memory of every loaded chunk that holds blocks is counted") {
+			REQUIRE(env.stats.chunkDataBytes > 0);
+			REQUIRE(env.stats.chunkDataBytes == env.recorder.loadedDataBytes());
+		}
 
-			THEN("it takes the memory of one chunk") {
-				REQUIRE(env.stats.chunkDataBytes == bytesPerChunk);
+		WHEN("the player walks far away") {
+			env.streamer.setViewer({.position = {(16.0f * 20) + 8.0f, 8.0f, 8.0f}, .forward = {1.0f, 0.0f, 0.0f}});
+			env.settle();
+
+			THEN("the memory of the chunks left behind is released") {
+				REQUIRE(env.stats.chunkDataBytes == env.recorder.loadedDataBytes());
 			}
 		}
 	}
 
-	GIVEN("several loaded chunks that hold blocks") {
-		StreamerEnv env;
-		env.streamer.requestRange({70, -1, 70}, {71, -1, 71});
+	GIVEN("a chunk that holds blocks") {
+		constexpr glm::ivec3 chunk(70, -1, 70);
+		StreamerEnv          env;
+		env.streamer.requestChunk(chunk);
 		env.settle();
-		REQUIRE(env.stats.chunkDataBytes == 4 * bytesPerChunk);
 
-		WHEN("one is unloaded") {
-			env.streamer.unloadChunk({70, -1, 70});
-
-			THEN("its memory is released") {
-				REQUIRE(env.stats.chunkDataBytes == 3 * bytesPerChunk);
-			}
-		}
-
-		WHEN("one is requested and generated again") {
-			env.streamer.requestChunk({70, -1, 70});
+		WHEN("it is requested and generated again") {
+			env.streamer.requestChunk(chunk);
 			env.settle();
 
 			THEN("it is not counted twice") {
-				REQUIRE(env.stats.chunkDataBytes == 4 * bytesPerChunk);
-			}
-		}
-
-		WHEN("all of them are unloaded") {
-			env.streamer.unloadRange({70, -1, 70}, {71, -1, 71});
-
-			THEN("no memory is used") {
-				REQUIRE(env.stats.chunkDataBytes == 0);
+				REQUIRE(env.stats.chunkDataBytes == game::planet::chunkVolume * sizeof(game::Block));
 			}
 		}
 	}

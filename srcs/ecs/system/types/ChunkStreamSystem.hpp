@@ -1,13 +1,14 @@
 #pragma once
 
-#include "ecs/system/ASystem.hpp"
+#include "ecs/component/Components.hpp"
 #include "ecs/system/DispatcherEvents.hpp"
+#include "ecs/system/System.hpp"
 #include "game/planet/ChunkStreamer.hpp"
 
 namespace ecs {
 	class Registry;
 
-	class ChunkStreamSystem : public ASystem {
+	class ChunkStreamSystem : public System<const component::Transform, const component::ChunkLoader> {
 	private:
 		game::planet::ChunkStreamer m_streamer;
 

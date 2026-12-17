@@ -7,6 +7,7 @@
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 #include "concurrency/CancelToken.hpp"
 #include "concurrency/IThreadPool.hpp"
@@ -49,7 +50,8 @@ namespace game::planet {
 		concurrency::IThreadPool& m_pool;
 		profiling::ServerStats&   m_stats;
 		ChunkStreamSettings       m_settings;
-		Viewer                    m_viewer;
+		std::vector<glm::ivec3>   m_nearOffsets;
+		std::optional<Viewer>     m_viewer;
 		std::optional<glm::ivec3> m_viewerChunk;
 
 		bool eraseLoadedChunk(glm::ivec3 chunkPosition);
@@ -58,7 +60,9 @@ namespace game::planet {
 		void unloadFarChunks(glm::ivec3 viewerChunk);
 		void requestNearChunks(glm::ivec3 viewerChunk);
 		void integrateGeneratedChunks();
+		void giveUpOn(glm::ivec3 chunkPosition);
 		void startGenerationJobs();
+		void submitGenerationJob(glm::ivec3 chunkPosition, const Viewer& viewer);
 		void refreshStats() const;
 
 	public:
@@ -73,14 +77,9 @@ namespace game::planet {
 		void setViewer(const Viewer& viewer);
 
 		void requestChunk(glm::ivec3 chunkPosition);
-		void requestRange(glm::ivec3 start, glm::ivec3 end);
-		void unloadChunk(glm::ivec3 chunkPosition);
-		void unloadRange(glm::ivec3 start, glm::ivec3 end);
-		void setBlock(glm::ivec3 chunkPosition, glm::ivec3 blockPosition, const Block& block);
 
 		void update();
 
-		[[nodiscard]] bool isLoaded(glm::ivec3 chunkPosition) const;
 		[[nodiscard]] bool isIdle() const;
 	};
 }
